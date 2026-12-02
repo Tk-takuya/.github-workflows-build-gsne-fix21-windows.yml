@@ -1,4 +1,4 @@
-name: GSNE R43 FIX21 F3 FX-1B Windows x64 evaluation build
+name: GSNE R43 FIX21 WINFIX01 F3 FX-1B Windows x64 evaluation build
 on:
   workflow_dispatch:
 permissions:
@@ -17,8 +17,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Force -Path logs,dist | Out-Null
-          $zip = 'GSNE_R43_FIX21_F3_FX1B_BUILD_SOURCE.zip'
-          $expected = 'f6d9cee428e1973798c49aafd2f2eabca2e08694b200953336ed9aa140ef2786'
+          $zip = 'GSNE_R43_FIX21_WINFIX01_F3_FX1B_BUILD_SOURCE.zip'
+          $expected = '9bc724bda3ca4756eb24cf5ae625e719d2a617ae8e21c527e1c32ad41f5f5a22'
           $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw 'Source archive SHA-256 mismatch' }
           python -m zipfile -t $zip
@@ -48,10 +48,20 @@ jobs:
           $archive = (Resolve-Path 'vcpkg/installed/x64-windows-static/lib/archive.lib').Path
           $archiveHeaders = (Resolve-Path 'vcpkg/installed/x64-windows-static/include').Path
           if (!(Test-Path $archive -PathType Leaf)) { throw 'Release LibArchive missing' }
+          foreach ($header in @('archive.h','archive_entry.h','openssl/sha.h','zlib.h')) {
+            if (!(Test-Path (Join-Path $archiveHeaders $header) -PathType Leaf)) { throw "Dependency header missing: $header" }
+          }
           cmake -S src/product -B build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DVCPKG_TARGET_TRIPLET=x64-windows-static' '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded' "-DGSNE_BOOST_INCLUDE=$boost" '-DCMAKE_CXX_FLAGS_INIT=/DBOOST_ALL_NO_LIB /DBOOST_JSON_NO_LIB /DBOOST_CONTAINER_NO_LIB' "-DLibArchive_LIBRARY:FILEPATH=$archive" "-DLibArchive_INCLUDE_DIR:PATH=$archiveHeaders" 2>&1 | Tee-Object logs/configure.log
           $line = (Select-String -Path build/CMakeCache.txt -Pattern '^LibArchive_LIBRARY:FILEPATH=').Line
           if (!$line -or ($line -replace '^LibArchive_LIBRARY:FILEPATH=','').Replace('\','/') -ne $archive.Replace('\','/')) { throw 'LibArchive release path mismatch' }
           $line | Out-File logs/libarchive-release-selection.txt
+          [xml]$fxProject = Get-Content build/gsne_fx1b_stage.vcxproj -Raw
+          $fxIncludes = @($fxProject.SelectNodes("//*[local-name()='AdditionalIncludeDirectories']") | ForEach-Object { $_.InnerText })
+          $fxDefines = @($fxProject.SelectNodes("//*[local-name()='PreprocessorDefinitions']") | ForEach-Object { $_.InnerText })
+          $fxIncludes | Out-File logs/fx1b-include-dirs.txt
+          $fxDefines | Out-File logs/fx1b-definitions.txt
+          if (!(($fxIncludes -join ';').Replace('\','/').ToLowerInvariant().Contains($archiveHeaders.Replace('\','/').ToLowerInvariant()))) { throw 'FX-1B dependency include path missing' }
+          if (($fxDefines -join ';') -notmatch '(?:^|;)LIBARCHIVE_STATIC(?:;|$)') { throw 'FX-1B static LibArchive definition missing' }
           cmake --build build --config Release --target GSNE_S20_Prototype --parallel 2 2>&1 | Tee-Object logs/build.log
           if (Select-String -Path logs/build.log -Pattern 'LNK4098' -Quiet) { throw 'CRT conflict remains; inspect build.log' }
           $module = 'build/GSNE_S20_Prototype.vst3/Contents/x86_64-win/GSNE_S20_Prototype.vst3'
@@ -97,7 +107,7 @@ jobs:
             Copy-Item "vcpkg/installed/x64-windows-static/share/$name/copyright" "dist/licenses/$name-copyright.txt"
           }
           Copy-Item src/SHA256SUMS.txt dist/SOURCE_SHA256SUMS.txt
-          'R43 FIX21 F3/FX-1B integration evaluation. Six title packages, no ROM. Not a release. Validator is not an audio or real DAW acceptance test. Back up existing projects and retain TITLE32 separately. FX-1B catalog is provisional. PERF06E research optimizations are not integrated.' | Out-File dist/README.txt -Encoding utf8
+          'R43 FIX21 WINFIX01 F3/FX-1B integration evaluation. Six title packages, no ROM. Not a release. Validator is not an audio or real DAW acceptance test. Back up existing projects and retain TITLE32 separately. FX-1B catalog is provisional. PERF06E research optimizations are not integrated.' | Out-File dist/README.txt -Encoding utf8
           $root = (Resolve-Path dist).Path
           Get-ChildItem dist -Recurse -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object FullName | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), ([IO.Path]::GetRelativePath($root,$_.FullName).Replace('\','/')) } | Out-File dist/SHA256SUMS.txt -Encoding utf8
       - name: Upload Windows evaluation build
